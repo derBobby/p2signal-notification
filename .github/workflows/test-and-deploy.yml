@@ -20,7 +20,7 @@ jobs:
       packages: write
       issues: write
       pull-requests: write
-    uses: derBobby/java-pipelines/.github/workflows/callable-mvn-deploy.yml@v4.0.7
+    uses: derBobby/java-pipelines/.github/workflows/callable-mvn-deploy.yml@v4.0.8
 
   codeql:
     needs: mvn-deploy
