@@ -6,3 +6,9 @@ It uses the [java-signal-connector](https://github.com/derBobby/java-signal-conn
 
 ## Features
 * Listen for Webhooks and send notification to given recipients list
+
+## Deployment
+
+On a push to `main`, GitHub Actions publishes `registry.planlos.eu/p2signal-notification:sha-<full-commit>` using the JAR from the Maven job. The workflow summary contains the immutable image digest.
+
+On the host, run `/opt/docker/scripts/deploy.sh p2signal-notification staging sha-<full-commit>` to deploy that build. Then run `/opt/docker/scripts/deploy.sh p2signal-notification production staging` to promote the healthy staging image.

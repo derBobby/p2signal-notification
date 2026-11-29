@@ -1,69 +1,90 @@
-name: "CD"
+name: CI and private zotregistry images
 
 on:
-  pull_request:
-    branches:
-      - main
-      - staging
-    types:
-      - closed
   push:
-    branches:
-      - main
-      - staging
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      environment:
-        type: choice
-        options:
-          - "staging"
-          - "production"
-        default: "staging"
-        description: Environment to which the deployment is done.
+
+concurrency:
+  group: zotregistry-${{ github.repository }}-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  set_environment:
-    runs-on: ubuntu-latest
-    outputs:
-      environment: ${{ steps.set_env.outputs.environment }}
-    steps:
-      - name: Determine environment based on event
-        id: set_env
-        run: |
-          if [[ $GITHUB_EVENT_NAME == 'workflow_dispatch' ]]; then
-            echo "environment=${{ inputs.environment }}" >> $GITHUB_OUTPUT
-          elif [[ $GITHUB_REF == 'refs/heads/main' ]]; then
-            echo "environment=production" >> $GITHUB_OUTPUT
-          else
-            echo "environment=staging" >> $GITHUB_OUTPUT
-          fi
   mvn-deploy:
-    uses: derBobby/java-pipelines/.github/workflows/callable-mvn-deploy.yml@v4.0.6
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+      issues: write
+      pull-requests: write
+    uses: derBobby/java-pipelines/.github/workflows/callable-mvn-deploy.yml@v4.0.7
+
   codeql:
     needs: mvn-deploy
-    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.6
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.7
+
   docker:
     needs: mvn-deploy
-    uses: derBobby/java-pipelines/.github/workflows/callable-docker.yml@v4.0.6
-    with:
-      jar-cache-key: ${{ needs.mvn-deploy.outputs.jar-cache-key }}
-      app-version: ${{ needs.mvn-deploy.outputs.app-version }}
-    secrets:
-      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
-      DOCKERHUB_ACCESS_TOKEN: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
-      DOCKERHUB_REPOSITORY: ${{ secrets.DOCKERHUB_REPOSITORY }}
-  deploy:
-    needs:
-      - docker
-      - set_environment
-      - mvn-deploy
-    uses: derBobby/java-pipelines/.github/workflows/callable-deploy.yml@v4.0.6
-    with:
-      app: p2signal-notification
-      environment: ${{ needs.set_environment.outputs.environment }}
-      app-version: ${{ needs.mvn-deploy.outputs.app-version }}
-    secrets:
-      DEPLOYMENT_USER: ${{ secrets.DEPLOYMENT_USER }}
-      DEPLOYMENT_HOST: ${{ secrets.DEPLOYMENT_HOST }}
-      DEPLOYMENT_PORT: ${{ secrets.DEPLOYMENT_PORT }}
-      DEPLOYMENT_SSH_KEY: ${{ secrets.DEPLOYMENT_SSH_KEY }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      REGISTRY: registry.planlos.eu
+    steps:
+      - name: Look up the immutable commit tag in zot
+        id: lookup
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          response=$(curl --silent --show-error --head --output /dev/null \
+            --config - --write-out '%{http_code} %header{docker-content-digest}' \
+            --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://$REGISTRY/v2/p2signal-notification/manifests/sha-$GITHUB_SHA" \
+            <<< "user = \"$REGISTRY_USERNAME:$REGISTRY_PASSWORD\"")
+          if [[ $response =~ ^200\ (sha256:[0-9a-f]{64})$ ]]; then
+            echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          elif [[ ${response%% *} != 404 ]]; then
+            echo "::error::Unexpected manifest response (HTTP ${response%% *})"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.lookup.outputs.digest == ''
+        with:
+          persist-credentials: false
+      - name: Restore the packaged JAR from the Maven job
+        if: steps.lookup.outputs.digest == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ./target
+          key: ${{ needs.mvn-deploy.outputs.jar-cache-key }}
+          fail-on-cache-miss: true
+      - name: Log in to zot
+        if: steps.lookup.outputs.digest == ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Build and publish the commit image
+        id: publish
+        if: steps.lookup.outputs.digest == ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.REGISTRY }}/p2signal-notification:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Report the image digest
+        env:
+          DIGEST: ${{ steps.lookup.outputs.digest || steps.publish.outputs.digest }}
+        run: printf '`%s/p2signal-notification@%s`\n' "$REGISTRY" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
