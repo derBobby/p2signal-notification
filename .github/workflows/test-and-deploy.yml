@@ -28,7 +28,7 @@ jobs:
       contents: read
       actions: read
       security-events: write
-    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.7
+    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.8
 
   docker:
     needs: mvn-deploy

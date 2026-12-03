@@ -10,7 +10,7 @@ jobs:
     uses: derBobby/java-pipelines/.github/workflows/callable-mvn-test.yml@v4.0.8
   codeql:
     needs: mvn-test
-    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.7
+    uses: derBobby/java-pipelines/.github/workflows/callable-codeql.yml@v4.0.8
   merge:
     needs: mvn-test
     runs-on: ubuntu-latest
